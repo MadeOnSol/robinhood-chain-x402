@@ -109,7 +109,7 @@ client refuses to sign; that is the point of the policy. A rotation would ship a
 new package release with a changelog entry, never only in a 402.
 
 ```ts
-import { createKeylessClient } from "robinhood-chain-x402";
+import { createKeylessClient, KEYLESS_ENDPOINTS } from "robinhood-chain-x402";
 
 // An EVM wallet that holds USDG on Robinhood Chain (chain 4663). No ETH needed.
 // Read the key from the environment — never hard-code it.
@@ -119,11 +119,12 @@ const agent = createKeylessClient(process.env.RHC_PAYER_KEY!, undefined, {
   maxTotalAmountAtomic: "1000000",    // At most 1 USDG for this client instance.
 });
 
-const risk = await agent.tokenRisk("0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec"); // NVDA; the USDG leg has a $0.04 floor
+// Keyless methods return `unknown`: narrow the shape you read.
+const risk = (await agent.tokenRisk("0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec")) as { score?: number; sellability?: unknown }; // NVDA; the USDG leg has a $0.04 floor
 console.log(risk.score, risk.sellability, agent.lastPayment?.transaction); // settlement tx on Robinhood Chain
 
 // Keyless rail = 13 endpoints; anything else throws KeylessNotAvailableError:
-console.log(agent.constructor.KEYLESS_ENDPOINTS);
+console.log(KEYLESS_ENDPOINTS);
 ```
 
 How it works: the first request gets a `402` with `accepts[]`; the client validates the exact USDG/`eip155:4663` offer against the trusted recipient and configured limits, signs an EIP-3009 `transferWithAuthorization` (EIP-712 domain `{ name: "Global Dollar", version: "1", chainId: 4663 }`, at most 60-second validity by default (also capped by the challenge), 5-second valid-after clock skew, random 32-byte nonce) with `viem`, and retries with `PAYMENT-SIGNATURE`. Our facilitator verifies balance + nonce and settles on-chain (`transferWithAuthorization`, gas paid by us); the `PAYMENT-RESPONSE` header comes back decoded on `client.lastPayment`. Prices: from **$0.04** on the USDG leg (the relayer's gas floor); the same endpoints also accept USDC on Solana via [`madeonsol-x402`](https://www.npmjs.com/package/madeonsol-x402).
