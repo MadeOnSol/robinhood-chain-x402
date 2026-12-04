@@ -304,7 +304,7 @@ const widget = client.watchTokenIntelligence(address, {
 
 Stream gaps and reorgs are not magically reconstructed by a fresh REST read. The controller retains `incomplete` after a gap until you independently verify missing history and acknowledge recovery. A risk event signals a **verdict change during a recheck**, not an ongoing stream of recalculated risk scores. Price ticks update a live overlay; they do not replace an older module's `as_of` or `coverage`. RHC `rhc:dex_trades` is a **broadcast of the broader DEX market, not server-filtered to one token**: it is OFF by default and requires `tier:"ULTRA"` (or BUSINESS/ENTERPRISE) plus `includeRhcFirehose:true`. Similarly, `includeKolBroadcast:true` opts into the global KOL feed. Keyed subscription mode only; keyless x402 cannot open this push stream. Example: `examples/terminal-intelligence-watch.mjs`.
 
-**Publication status:** only the existing keyed `tokenIntelligence()` method is available in the published 0.20.0 SDK. The `watchTokenIntelligence()` helper is staged in [PR #536](https://github.com/MadeOnSol/madeonsol/pull/536) and requires a subsequent reviewed SDK release.
+**Availability:** `watchTokenIntelligence()` is published since 0.21.0.
 
 ## Streaming
 
