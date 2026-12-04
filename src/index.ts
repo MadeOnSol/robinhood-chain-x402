@@ -101,6 +101,7 @@ import type {
   RhcTopTradersResponse,
   RhcFifoJobPollResponse,
   RhcTokenHoldersResponse,
+  RhcTokenRiskResponse,
   DataContract,
   DataContractEvidence,
   DataContractIngestWatermark,
@@ -347,6 +348,10 @@ export type {
   RhcFifoJobPollStatus,
   RhcEvidence,
   RhcTokenHoldersResponse,
+  RhcTokenRiskResponse,
+  RhcTokenTaxes,
+  RhcTaxSide,
+  RhcLpCustodyLocker,
   RhcTokenHolder,
   RhcHolderWalletFlags,
   RhcHolderLabelCoverage,
@@ -851,8 +856,8 @@ export class RobinhoodChainX402 {
    * Tier: **BASIC**. `GET /rhc/tokens/{address}`
    * @param address Token address (0x, 40 hex).
    */
-  async token(address: string): Promise<RhcTokenDetailResponse> {
-    return this.request(`/rhc/tokens/${encodeURIComponent(address)}`);
+  async token(address: string, params?: { /** 2026-12 opt-in: total_supply_raw and pool reserve0/reserve1/sqrt_price_x96 as exact decimal strings. */ exact_integers?: boolean }): Promise<RhcTokenDetailResponse> {
+    return this.request(`/rhc/tokens/${encodeURIComponent(address)}`, params as Record<string, QueryValue>);
   }
 
   /**
@@ -997,10 +1002,24 @@ export class RobinhoodChainX402 {
    * so an absent flag is the norm rather than a safety signal. The discriminating
    * signals are proxy upgradeability, LP custody and **sellability**, which is
    * simulated at the chain head and never cached. Tier: **PRO+**.
-   * `GET /rhc/tokens/{address}/risk`
+   * The sell runs from a fresh test wallet (`sellability.simulation.wallet_scope`
+   * `"synthetic_fresh_wallet"`): `yes` holds for that wallet, route, amount and block
+   * only and does not prove an existing holder can sell (owner-set per-wallet blocks,
+   * allow/deny lists, holding-time, launch-age or volume limits and later rate changes
+   * are invisible to it). Measured tax sides carry the same `wallet_scope`.
+   *
+   * Today `score` covers contract capabilities and sellability only (holders,
+   * deployer, LP removals, bots, taxes and depth do not move it yet); risk v2
+   * makes it the full safety score (higher is better, colour, alerts) and keeps
+   * the contract-only value as `contract_score`. Buy/sell tax
+   * arrives as `taxes` + `buy_tax_bps` / `sell_tax_bps` once the server enables
+   * it (absent otherwise; `null` = not measured, never 0). `band`, `top10_pct`,
+   * `deployer_pct`, `transfer_fee_bps`, `bot_dominated` are not on this response yet: use
+   * `tokenHolders()` (`concentration.*`, nested) and `tokenBuyerQuality()`.
+   * `GET /rhc/tokens/{address}/risk`. Typed `RhcTokenRiskResponse` since 0.27.0 (was `unknown`).
    */
-  async tokenRisk(address: string): Promise<unknown> {
-    return this.request(`/rhc/tokens/${encodeURIComponent(address)}/risk`);
+  async tokenRisk(address: string): Promise<RhcTokenRiskResponse> {
+    return this.request<RhcTokenRiskResponse>(`/rhc/tokens/${encodeURIComponent(address)}/risk`);
   }
 
   /**

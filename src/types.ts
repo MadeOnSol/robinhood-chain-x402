@@ -374,6 +374,15 @@ export interface TradesParams {
   min_eth?: number;
   /** Opaque (block_time, id) keyset cursor — pass back the previous page's `next_before` unchanged. */
   before?: string;
+  /** 2026-12 opt-in: raw integers the default response carries as JSON numbers (`liquidity`) come back as exact decimal strings. */
+  exact_integers?: boolean;
+}
+
+/** Present only with `exact_integers: true`: the fields served as exact decimal strings, and how many values were null because no exact source exists. */
+export interface ExactIntegersMarker {
+  applied: true;
+  fields: string[];
+  unavailable: number;
 }
 
 export interface RhcTrade {
@@ -412,8 +421,8 @@ export interface RhcTrade {
   tx_index: number | null;
   /** 4-byte calldata selector. */
   method_selector: string | null;
-  /** v3/v4 in-range liquidity at the trade. */
-  liquidity: number | null;
+  /** v3/v4 in-range liquidity at the trade (raw uint128). A JSON number by default (lossy above 2^53); an exact decimal string with `exact_integers: true`. */
+  liquidity: number | string | null;
   launchpad: string | null;
   is_kol: boolean;
   kol_name: string | null;
@@ -430,6 +439,8 @@ export interface TradesResponse {
   next_before: string | null;
   /** Server 2026-11 (data_contract v1): absent on older servers. */
   data_contract?: DataContract;
+  /** Only with `exact_integers: true`. */
+  exact_integers?: ExactIntegersMarker;
 }
 
 /* ── /rhc/lp-events ── */
@@ -1453,7 +1464,8 @@ export interface RhcTokenDetailResponse {
   peak_mc_usd: number | null;
   peak_mc_at: string | null;
   drawdown_from_peak_pct: number | null;
-  total_supply_raw: string | null;
+  /** Raw uint256 total supply: a JSON number by default (lossy above 2^53), an exact decimal string with `exact_integers: true`. */
+  total_supply_raw: string | number | null;
   liquidity_usd: number | null;
   liquidity_basis: RhcLiquidityBasis;
   /** Constant statement of the uniswap-v4 ceiling semantics. */
@@ -1474,8 +1486,10 @@ export interface RhcTokenDetailResponse {
   /** Up to 10 other tokens by the same deployer (symbol or address). */
   deployer_other_tokens: string[];
   kol_activity: RhcTokenKolActivity;
-  /** Up to 20 pools with reserves/liquidity/sqrt_price. */
+  /** Up to 20 pools with reserves/liquidity/sqrt_price. reserve0 / reserve1 / sqrt_price_x96 are exact decimal strings with `exact_integers: true` (JSON numbers by default). */
   pools: Array<Record<string, unknown>>;
+  /** Only with `exact_integers: true`. */
+  exact_integers?: ExactIntegersMarker;
 }
 
 /* ── /rhc/tokens/{address}/candles ── */
@@ -3468,4 +3482,206 @@ export interface RhcTokenHoldersResponse {
   wallet_flags_meta?: RhcHolderWalletFlagsMeta;
   /** Data contract (`rhc-holders.v1`). Additive; absent on older servers. */
   data_contract?: DataContract;
+}
+
+/* ── /rhc/tokens/{address}/risk ── */
+
+/**
+ * One side of the measured tax (`taxes.buy` / `taxes.sell`). Raw amounts are
+ * uint256 decimal strings. `null` tax = not measured, never 0 by default.
+ */
+export interface RhcTaxSide {
+  /** measured = a reconciling simulated swap; declared = the rate the token declares on chain (never proves what a trader pays; a declared 0 is not a measured 0). */
+  status: "measured" | "declared" | "unknown" | "not_assessed";
+  tax_bps: number | null;
+  /** simulated (swap simulation) | declared_onchain (read from the token contract) | null (no route ran). */
+  basis: "simulated" | "declared_onchain" | null;
+  /** The declared on-chain rate when one was read (today Flap tokens), with the contract, helper and block of the read. */
+  declared: { tax_bps: number; contract: string; helper: string | null; block: number } | null;
+  /** Simulation vs declaration differ by more than 50 bps: both kept, side unknown, tax_bps null. */
+  conflict: { simulated_tax_bps: number; declared_tax_bps: number } | null;
+  /** sell: tokens the wallet sold; buy: tokens the pair sent out. */
+  amount_in_raw: string | null;
+  /** sell: tokens the pair received. buy: tokens the buyer's balance grew by. */
+  amount_received_raw: string | null;
+  /** Native ETH in wei from the same simulated swap: sell = ETH received; buy = ETH paid. */
+  estimated_weth_raw: string | null;
+  /**
+   * Fee the route took outside the token's tax (today only a uniswap-v4 hook), bps of the side's base.
+   * 0 = the trace proves the hook took nothing; null = no such fee on this route (v2, v3, pons-v2,
+   * hookless v4) or not measured. Pool LP fees are never route fees.
+   */
+  route_fee_bps: number | null;
+  /** Who took route_fee_bps (the hook address in full); null when no hook is on the route. */
+  route_fee_source: { kind: "uniswap_v4_hook" | "launchpad_fee"; address: string } | null;
+  reason: string | null;
+  /**
+   * Optional: "synthetic_fresh_wallet" when this side is `measured` from a swap simulated by a fresh
+   * synthetic wallet; absent for declared (e.g. Flap), unknown and not_assessed sides. The outcome holds
+   * for the tested wallet, route, amount and block: a fresh test wallet cannot see owner-set per-wallet
+   * blocks, allow/deny lists, holding-time, launch-age or volume limits, or later rate changes.
+   */
+  wallet_scope?: "synthetic_fresh_wallet";
+}
+
+/**
+ * Buy/sell tax measured on the token's own venue at one block (one real swap per
+ * side from a fresh wallet on uniswap-v2 / v3 / v4 / pons-v2; measured only when
+ * balances and transfer logs fully agree). Present only when the server enables
+ * it (RHC_TAX_SIM). Holds for that amount and block; not part of `score`.
+ * Venues without a fixture-proven route: `unknown` ("route not fixture-proven").
+ */
+export interface RhcTokenTaxes {
+  /** measured = both sides measured; declared = both sides carry a value, at least one declared; unknown = a side has none. */
+  status: "measured" | "declared" | "unknown" | "not_assessed";
+  buy_tax_bps: number | null;
+  /** 10000 = a sell delivers nothing to the pair. */
+  sell_tax_bps: number | null;
+  venue: string | null;
+  pool: string | null;
+  block: number | null;
+  method: "eth_simulateV1_router_swap" | "onchain_declaration";
+  buy: RhcTaxSide;
+  sell: RhcTaxSide;
+  reason: string | null;
+}
+
+export interface RhcLpCustodyLocker {
+  locker: string;
+  family: string;
+  balance_raw: string;
+  active_locked_raw: string;
+  counted_raw: string;
+  verified: boolean;
+}
+
+/**
+ * `GET /rhc/tokens/{address}/risk`. Today `score` covers contract capabilities
+ * and sellability only: holder concentration, deployer reputation, LP removals,
+ * bot activity, taxes and liquidity depth do not move it yet. Risk v2 makes
+ * `score` the full safety score (same field, higher is better, colour, alerts)
+ * and keeps the contract-only value as `contract_score`. `band`, `top10_pct`,
+ * `deployer_pct`, `transfer_fee_bps` and `bot_dominated` are not present yet;
+ * use `tokenHolders()` (`concentration.top10_share`,
+ * `concentration.deployer_pct`) and `tokenBuyerQuality()` (`quality.breakdown.bot_dominated`).
+ */
+export interface RhcTokenRiskResponse {
+  chain: "robinhood";
+  token_address: string;
+  checked_at: string;
+  code_size: number;
+  is_contract: boolean;
+  proxy: {
+    kind: "none" | "eip1167_minimal" | "eip1967" | "eip1967_beacon" | "legacy";
+    implementation: string | null;
+    admin: string | null;
+    /** False for eip1167_minimal (target baked into immutable code). */
+    upgradeable: boolean;
+  };
+  /** `none` = no owner function at all, which is NOT the same as renounced. */
+  owner: { model: "none" | "renounced" | "eoa" | "contract"; address: string | null };
+  capabilities: { can_mint: boolean; can_pause: boolean; has_access_control: boolean; selectors_found: string[] };
+  liquidity: {
+    primary_pool: string | null;
+    dex: string | null;
+    /** Scalar. uniswap-v2 only; any other venue is `unknown`. */
+    lp_custody: "burned" | "locked" | "at_risk" | "unknown";
+    /** Percent 0-100 of the uniswap-v2 LP supply at burn addresses; null = not measured. */
+    lp_burned_pct: number | null;
+    /** Lock-aware v2 custody; present only when the server enables it. */
+    custody_detail?: {
+      model: "v2_holdings";
+      block: number | null;
+      total_supply: string | null;
+      burned_pct: number | null;
+      locked_pct: number | null;
+      unlocked_in_locker_pct: number | null;
+      unproven_pct: number | null;
+      next_unlock_at: string | null;
+      lockers: RhcLpCustodyLocker[];
+      custody: "burned" | "locked" | "at_risk" | "unknown";
+      reason: string | null;
+    } | null;
+    /**
+     * Confirmed LP removals (last 7 days, proven EOA owner only) as factual events;
+     * present only when the server enables it. deployer_link is never "not linked".
+     */
+    confirmed_removals?: {
+      status: "ok" | "unavailable";
+      reason: string | null;
+      window_days: number;
+      removals_seen: number;
+      truncated: boolean;
+      confirmed: Array<{
+        block_time: string;
+        block_number: number;
+        tx_hash: string;
+        log_index: number;
+        pool: string;
+        dex: "uniswap-v2" | "uniswap-v3" | "uniswap-v4";
+        owner: string;
+        owner_kind: "eoa";
+        share_of_pool: number | null;
+        share_basis: "reserves" | "active_liquidity" | null;
+        net_share_of_pool: number | null;
+        net_status: "measured" | "add_history_not_retained" | "adds_unattributed" | "share_unknown" | "too_many_events";
+        liquidity_raw: string | null;
+        token_amount_raw: string | null;
+        quote_amount_raw: string | null;
+        quote_token: string | null;
+        deployer_link: "linked" | "unknown";
+        deployer_link_basis: "is_deployer" | "funding_link" | null;
+      }>;
+      unattributed: Record<string, number>;
+    };
+    /** Most recent observed LP withdrawal; null = none seen since 2026-08-05. */
+    last_removed_at: string | null;
+  };
+  sellability: {
+    /** `no` = trapped as far as we can tell (proven-route revert, no real sells in 24 h). */
+    sellable: "yes" | "no" | "unknown";
+    reason: string | null;
+    /** What was tested; a `yes` holds only for that route, amount and block. Says nothing about taxes. */
+    simulation?: {
+      venue: string | null;
+      pool: string | null;
+      router: string | null;
+      route: string[] | null;
+      fee: number | null;
+      amount_in: string | null;
+      block: number | null;
+      execution: "success" | "reverted" | "error" | "not_run";
+      amount_out: string | null;
+      override_verified: boolean | null;
+      reason: string | null;
+      /**
+       * Optional: "synthetic_fresh_wallet" when the sell call really executed from a fresh synthetic
+       * wallet (absent when it did not run). A `yes` does not prove an existing holder can sell: the
+       * outcome holds for the tested wallet, route, amount and block; a fresh test wallet cannot see
+       * owner-set per-wallet blocks, allow/deny lists, holding-time, launch-age or volume limits, or
+       * later rate changes.
+       */
+      wallet_scope?: "synthetic_fresh_wallet";
+    } | null;
+  };
+  flags: string[];
+  /** 0-100, higher is better. Today: 100 minus fixed points per contract/sellability flag (risk v2 widens it). */
+  score: number | null;
+  /** Present only with `taxes` (server flag RHC_TAX_SIM). */
+  buy_tax_bps?: number | null;
+  /** Present only with `taxes` (server flag RHC_TAX_SIM). */
+  sell_tax_bps?: number | null;
+  taxes?: RhcTokenTaxes;
+  assessment: {
+    status: "complete" | "incomplete";
+    unknown_inputs: string[];
+    not_assessed: string[];
+    explanations: Record<string, string>;
+  };
+  coverage: {
+    model: "evm_native";
+    liquidity_basis: "v4_virtual_ceiling" | "measured";
+    liquidity_note: string;
+    note: string;
+  };
 }
