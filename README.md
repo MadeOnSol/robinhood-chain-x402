@@ -7,8 +7,7 @@
 > can offer native USDG on Robinhood Chain and Solana USDC; clients must verify
 > the accepted asset/network before signing, and not confuse the data chain with
 > its payment chain. Long-running agents should evaluate subscription cost,
-> rights and source limits. [Gateway contract](../../docs/agent-gateway.md) |
-> [release checklist](../../docs/runbooks/agent-gateway-content-release.md).
+> rights and source limits. [Gateway contract](https://madeonsol.com/agent-gateway/docs).
 
 
 [![npm version](https://img.shields.io/npm/v/robinhood-chain-x402?style=flat-square)](https://www.npmjs.com/package/robinhood-chain-x402)
@@ -110,7 +109,7 @@ client refuses to sign; that is the point of the policy. A rotation would ship a
 new package release with a changelog entry, never only in a 402.
 
 ```ts
-import { createKeylessClient } from "robinhood-chain-x402";
+import { createKeylessClient, KEYLESS_ENDPOINTS } from "robinhood-chain-x402";
 
 // An EVM wallet that holds USDG on Robinhood Chain (chain 4663). No ETH needed.
 // Read the key from the environment — never hard-code it.
@@ -120,11 +119,12 @@ const agent = createKeylessClient(process.env.RHC_PAYER_KEY!, undefined, {
   maxTotalAmountAtomic: "1000000",    // At most 1 USDG for this client instance.
 });
 
-const risk = await agent.tokenRisk("0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec"); // NVDA; the USDG leg has a $0.04 floor
+// Keyless methods return `unknown`: narrow the shape you read.
+const risk = (await agent.tokenRisk("0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec")) as { score?: number; sellability?: unknown }; // NVDA; the USDG leg has a $0.04 floor
 console.log(risk.score, risk.sellability, agent.lastPayment?.transaction); // settlement tx on Robinhood Chain
 
 // Keyless rail = 13 endpoints; anything else throws KeylessNotAvailableError:
-console.log(agent.constructor.KEYLESS_ENDPOINTS);
+console.log(KEYLESS_ENDPOINTS);
 ```
 
 How it works: the first request gets a `402` with `accepts[]`; the client validates the exact USDG/`eip155:4663` offer against the trusted recipient and configured limits, signs an EIP-3009 `transferWithAuthorization` (EIP-712 domain `{ name: "Global Dollar", version: "1", chainId: 4663 }`, at most 60-second validity by default (also capped by the challenge), 5-second valid-after clock skew, random 32-byte nonce) with `viem`, and retries with `PAYMENT-SIGNATURE`. Our facilitator verifies balance + nonce and settles on-chain (`transferWithAuthorization`, gas paid by us); the `PAYMENT-RESPONSE` header comes back decoded on `client.lastPayment`. Prices: from **$0.04** on the USDG leg (the relayer's gas floor); the same endpoints also accept USDC on Solana via [`madeonsol-x402`](https://www.npmjs.com/package/madeonsol-x402).
@@ -155,9 +155,9 @@ Optional `beforePayment(proposal)` may return a boolean or Promise<boolean>; onl
 `authorizationTtlSeconds` defaults to 60 and may be 1–300. A late signature is never submitted.
 Timeout cannot undo a proof already sent or forcibly stop synchronous application code.
 
-## Endpoints — all 54 Robinhood Chain routes
+## Endpoints — all 75 Robinhood Chain routes the client binds
 
-Every method maps 1:1 to an /api/v1/rhc/… route. Fields are EVM-native. Everything is a GET except the four rule engines at the bottom, which are full CRUD.
+Every method maps 1:1 to an /api/v1/rhc/… route. Fields are EVM-native. Everything is a GET except the two batch reads, the three watchlist mutations and the four rule engines at the bottom, which are full CRUD.
 
 ### KOL intelligence
 
@@ -167,6 +167,9 @@ Every method maps 1:1 to an /api/v1/rhc/… route. Fields are EVM-native. Everyt
 | `kolLeaderboard(params?)` | `/api/v1/rhc/kol/leaderboard` | BASIC | KOLs ranked by trade count then net ETH flow over `24h`/`7d`/`30d` |
 | `kolHotTokens(params?)` | `/api/v1/rhc/kol/hot-tokens` | BASIC | Consensus tokens bought by 2+ distinct KOLs in the window |
 | `kol(wallet)` | `/api/v1/rhc/kol/{wallet}` | BASIC | Single KOL profile — aggregate stats + 50 most recent trades |
+| `kolScoutLeaderboard(params?)` | `/api/v1/rhc/kol/scouts/leaderboard` | PRO+ | Scout KOL leaderboard — KOLs whose first touches drew other KOLs within 4 h (30 days) |
+| `kolCoordination(params?)` | `/api/v1/rhc/kol/coordination` | BASIC | Tokens bought by N+ distinct KOLs in the window, with the per-KOL cohort breakdown |
+| `kolFirstTouches(params?)` | `/api/v1/rhc/kol/first-touches` | BASIC | The globally earliest tracked-KOL buy per token |
 
 ### DEX trade tape
 
@@ -193,6 +196,17 @@ Every method maps 1:1 to an /api/v1/rhc/… route. Fields are EVM-native. Everyt
 | `tokenPeakHistory(address, params?)` | `/api/v1/rhc/tokens/{address}/peak-history` | PRO+ | Two peaks because they disagree — `peak_mc_usd_recorded` (stored high-water) vs `peak_mc_usd_observed` (candle highs) |
 | `tokenRisk(address)` | `/api/v1/rhc/tokens/{address}/risk` | PRO+ | EVM-native risk computed live on-chain — proxy upgradeability, LP custody, simulated **sellability** (never cached) |
 | `tokenHolders(address, params?)` | `/api/v1/rhc/tokens/{address}/holders` | PRO+ | Exact holder set from `Transfer` logs + concentration. **Check `verified` first**; `balance` is a raw uint256 string. `holder_growth` (`"1h"` / `"24h"` / `"7d"`) = `entered`, `entered_still_holding`, `exited`, `net` ≈ Δ `holder_count` per window (pools/burns excluded; a window is `null` only when the chain had no ingested trades in it) |
+| `tokenIntelligence(address, params)` | `/api/v1/rhc/tokens/{address}/intelligence` | PRO+ | Include-scoped token intelligence (several research modules in one call); `watchTokenIntelligence()` builds on it (see below) |
+| `tokenBundleClusters(address, params?)` | `/api/v1/rhc/tokens/{address}/bundles` | PRO+ | Every coordinated buy cluster in a window, launch and later |
+| `tokenBundleShare(address, params?)` | `/api/v1/rhc/tokens/{address}/bundle-share` | PRO+ · keyless | Share of supply held now by all bundle wallets |
+| `tokenKolTrades(address, params?)` | `/api/v1/rhc/tokens/{address}/kol-trades` | BASIC (`include_balances` PRO+) | Every KOL trade on one token |
+| `tokenEarlyBuyers(address, params?)` | `/api/v1/rhc/tokens/{address}/early-buyers` | PRO+ | First buyers of a token and whether they still hold |
+| `fifoJob(jobKey)` | `/api/v1/rhc/fifo-jobs/{job_key}` | PRO+ | Poll a queued top-traders FIFO computation (`tokenTopTraders(…, { async: true })`) |
+| `tokenLocks(params?)` | `/api/v1/rhc/tokens/locks` | PRO+ | Newest lock / vesting contracts across all tokens (create-only; withdrawals not tracked) |
+| `tokenLockSummary(address, params?)` | `/api/v1/rhc/tokens/{address}/locks` | PRO+ | Locks & vesting on one token with a live locked / next-unlock summary |
+| `tokenUnlocks(params?)` | `/api/v1/rhc/tokens/unlocks` | PRO+ | Upcoming unlock events across all active lock / vesting contracts |
+| `tokenBatch(addresses)` | `POST /api/v1/rhc/token/batch` | BASIC | Up to 50 tokens in one call (key mode only) |
+| `tokenBatchBuyerQuality(addresses)` | `POST /api/v1/rhc/tokens/batch/buyer-quality` | BASIC | Early-buyer quality for up to 20 tokens (key mode only) |
 
 ### Deployer hunter + smart money
 
@@ -200,8 +214,30 @@ Every method maps 1:1 to an /api/v1/rhc/… route. Fields are EVM-native. Everyt
 |---|---|---|---|
 | `deployerLeaderboard(params?)` | `/api/v1/rhc/deployer-hunter/leaderboard` | BASIC | 99k+ deployers ranked by reputation — `graduation_rate` ($40K+ peak MC), `runner_rate` ($100K+) |
 | `deployer(address)` | `/api/v1/rhc/deployer-hunter/{address}` | BASIC | Single deployer profile + 50 most recent tokens (unknown wallets → `is_deployer: false`) |
-| `deployerAlerts(params?)` | `/api/v1/rhc/deployer-hunter/alerts` | BASIC · keyless $0.01 | Launch alerts from tracked (graded) deployers — tier, lifetime bond rate, MC at alert; `since` = polling cursor (feed back `next_since`) |
+| `deployerTrajectory(address)` | `/api/v1/rhc/deployer-hunter/{address}/trajectory` | BASIC | Is this deployer getting better or worse |
+| `deployerTokens(address, params?)` | `/api/v1/rhc/deployer-hunter/{address}/tokens` | BASIC | Paginated launch history |
+| `deployerHistory(address, params?)` | `/api/v1/rhc/deployer-hunter/{address}/history` | PRO+ | Deploy history + reputation row |
+| `deployerActivity(address, params?)` | `/api/v1/rhc/deployer-hunter/{address}/activity` | PRO+ | Launches and own-token buys/sells as one timeline |
+| `deployerBestTokens(params?)` | `/api/v1/rhc/deployer-hunter/best-tokens` | BASIC | Top launches from reputable deployers |
+| `deployerStats()` | `/api/v1/rhc/deployer-hunter/stats` | BASIC | Chain-wide deployer reputation census |
+| `recentBonds(params?)` | `/api/v1/rhc/deployer-hunter/recent-bonds` | BASIC | Recent graduations |
+| `deployerAlerts(params?)` | `/api/v1/rhc/deployer-hunter/alerts` | BASIC · keyless | Launch alerts from tracked (graded) deployers — tier, lifetime bond rate, MC at alert; `since` = polling cursor (feed back `next_since`) |
 | `alphaWallets(params?)` | `/api/v1/rhc/alpha-wallets` | PRO+ | Wallets ranked by observed ETH flow and win-rate heuristics; `net_eth` is not FIFO profit |
+
+### Wallets
+
+| Method | Route | Tier | Description |
+|---|---|---|---|
+| `wallet(address)` | `/api/v1/rhc/wallet/{address}` | PRO+ · keyless | 90-day wallet profile with reputation flags and verified holdings |
+| `walletPnl(address)` | `/api/v1/rhc/wallet/{address}/pnl` | PRO+ · keyless | FIFO PnL in ETH, daily curve, closed + open positions |
+| `walletPositions(address)` | `/api/v1/rhc/wallet/{address}/positions` | PRO+ | Open positions with on-chain `holding_status` |
+| `walletTrades(address, params?)` | `/api/v1/rhc/wallet/{address}/trades` | PRO+ | One wallet's trade tape |
+| `walletTrackerList()` | `GET /api/v1/rhc/wallet-tracker/watchlist` | PRO+ | Your RHC watchlist (per chain: PRO 50 / ULTRA 250 / BUSINESS 1,000) |
+| `walletTrackerAdd(params)` | `POST /api/v1/rhc/wallet-tracker/watchlist` | PRO+ | Track a wallet |
+| `walletTrackerRemove(address)` | `DELETE /api/v1/rhc/wallet-tracker/watchlist/{address}` | PRO+ | Untrack a wallet |
+| `walletTrackerRelabel(address, label)` | `PATCH /api/v1/rhc/wallet-tracker/watchlist/{address}` | PRO+ | Relabel a tracked wallet |
+| `walletTrackerTrades(params?)` | `/api/v1/rhc/wallet-tracker/trades` | PRO+ | Merged trade feed across your tracked wallets |
+| `walletTrackerSummary(params?)` | `/api/v1/rhc/wallet-tracker/summary` | PRO+ | Activity summary across your tracked wallets |
 
 ### Rule engines — push, not polling
 
@@ -281,7 +317,7 @@ for (const ev of events) if (ev.provider_is_token_deployer) console.warn("deploy
 const { wallets } = await client.alphaWallets({ classification: "smart_money", min_memecoin_share: 0.7 });
 ```
 
-## Trading terminal snapshot + WebSocket bridge (**staged SDK helper**)
+## Trading terminal snapshot + WebSocket bridge
 
 The new `watchTokenIntelligence()` helper joins an existing RHC Intelligence REST snapshot to token-scoped WebSocket price/risk/candle updates. It **does not** poll the full Intelligence endpoint for every trade.
 
