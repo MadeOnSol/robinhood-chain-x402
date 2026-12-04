@@ -2951,7 +2951,7 @@ export interface RhcWalletTradesResponse {
 
 /* ── Wallet tracker (watchlist) ──
  *
- * Quotas are PER CHAIN: PRO 50 / ULTRA 100 / BUSINESS 500 RHC wallets,
+ * Quotas are PER CHAIN: PRO 50 / ULTRA 250 / BUSINESS 1,000 RHC wallets,
  * independent of the Solana watchlist. Addresses are stored lowercase to match
  * `rhc_trades.trader_eoa` — a checksummed `0xAbC…` would join to nothing and
  * look like a permanently silent wallet.

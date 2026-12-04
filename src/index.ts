@@ -480,7 +480,7 @@ export interface RateLimitInfo {
 export class RobinhoodChainX402 {
   private baseUrl: string;
   private headers: Record<string, string>;
-  /** "key" (msk_ Bearer, every method) or "x402" (keyless USDG pay-per-call, 10 methods). */
+  /** "key" (msk_ Bearer, every method) or "x402" (keyless USDG pay-per-call on the 13 endpoints in KEYLESS_ENDPOINTS). */
   readonly authMode: "key" | "x402";
   private privateKey?: string;
   private paymentBudget?: PaymentBudget;
@@ -1222,7 +1222,7 @@ export class RobinhoodChainX402 {
 
   /**
    * Your Robinhood Chain watchlist. Quotas are **per chain** — PRO 50 /
-   * ULTRA 100 / BUSINESS 500 RHC wallets, independent of your Solana
+   * ULTRA 250 / BUSINESS 1,000 RHC wallets, independent of your Solana
    * watchlist, so adopting RHC never shrinks an existing Solana list.
    * Tier: **PRO+**. `GET /rhc/wallet-tracker/watchlist`
    */
